@@ -7,6 +7,8 @@ usage (from CS2Room\\.venv\\Scripts\\python.exe):
   cs2room.py process    only parse demos in demos\\inbox, add them to match history, archive them
   cs2room.py build      only rebuild site\\
   cs2room.py reprocess  run every archived demo through the current tools again (after updates)
+  cs2room.py maps       check the map data (wall geometry) is current and loads; repair it and redo matches without fights
+                        (also runs once a day from "run")
   cs2room.py serve      web server for site\\ on port 8080, with the "Check for new matches" button (POST /api/check)
                         and "Sign in through Steam" (/auth/steam): through the tunnel only signed-in, allowed players can check
   cs2room.py listen     match-over listener for CS2 Game State Integration (port 3000); runs the pipeline after a match ends
@@ -301,6 +303,12 @@ def check_matches():
     log(f"{got} new demo(s) downloaded")
     return got
 
+def tool_warnings(name, out):
+    """Log the tools' "(... unavailable/failed ...)" notes, e.g. a map whose wall data didn't load (fights then missing)."""
+    for line in (out or "").splitlines():
+        if line.startswith("(") and ("unavailable" in line or "failed" in line):
+            log(f"WARNING {name}: {line.strip('()')[:300]}")
+
 # ---------- process inbox ----------
 def process_inbox():
     os.makedirs(INBOX, exist_ok=True)
@@ -321,6 +329,7 @@ def process_inbox():
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, **NO_WINDOW)
         if p.returncode != 0:
             log(f"FAILED {f}: {(p.stderr or p.stdout)[-400:]}"); continue
+        tool_warnings(f, p.stdout)
         d = datetime.datetime.strptime(when, "%Y-%m-%d %H:%M")
         out = os.path.join(ARCHIVE, f"{d:%Y}", f"{d:%m}"); os.makedirs(out, exist_ok=True)
         with zipfile.ZipFile(os.path.join(out, f + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
@@ -330,8 +339,9 @@ def process_inbox():
     log(f"processed {len(demos)} demo(s)")
     return len(demos)
 
-def reprocess():
-    """Run every archived demo through the current tools again (new stats/fights after an update). Keeps labels and dates."""
+def reprocess(only=None):
+    """Run every archived demo through the current tools again (new stats/fights after an update). Keeps labels and dates.
+    only: set of demo file names to redo (default: all)."""
     import tempfile
     metas = {}
     d = os.path.join(DATA, "demos")
@@ -346,6 +356,7 @@ def reprocess():
     done = 0
     for z in sorted(zips):
         name = os.path.basename(z)[:-4]
+        if only is not None and name not in only: continue
         m = metas.get(name)
         if not m: log(f"reprocess: no saved date/label for {name}, skipped"); continue
         with tempfile.TemporaryDirectory() as tmp:
@@ -357,9 +368,36 @@ def reprocess():
             log(f"reprocessing {name}")
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, **NO_WINDOW)
             if p.returncode != 0: log(f"FAILED {name}: {(p.stderr or p.stdout)[-400:]}"); continue
+            tool_warnings(name, p.stdout)
             done += 1
     log(f"reprocessed {done} demo(s)")
     return done
+
+def check_maps(force=False):
+    """Once a day (or when forced): make sure the awpy map data is the newest release and every map we play loads its wall
+    check; tools/check_maps.py repairs it. Then redo matches that were processed while their map's wall data was broken."""
+    st = load_state()
+    today = datetime.date.today().isoformat()
+    if not force and st.get("maps_checked") == today: return
+    d = os.path.join(DATA, "demos")
+    metas = [json.load(open(os.path.join(d, f), encoding="utf-8")) for f in (os.listdir(d) if os.path.isdir(d) else []) if f.endswith(".meta.json")]
+    p = subprocess.run([PY, "-I", os.path.join(APP, "tools", "check_maps.py")], capture_output=True, text=True, timeout=3600, **NO_WINDOW)
+    try: r = json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception:
+        log(f"maps: check failed: {(p.stderr or p.stdout)[-300:]}"); return
+    log(f"maps: awpy-data {r.get('version')} (newest {r.get('latest') or 'unknown'}){', downloaded' if r.get('updated') else ''}; "
+        f"{len(r.get('ok', []))} ok" + (f"; BROKEN: {', '.join(f'{m} ({e})' for m, e in r['broken'].items())}" if r.get("broken") else ""))
+    st = load_state(); st["maps_checked"] = today; save_state(st)
+    # matches whose fights are missing because the wall check didn't load, on a map that loads now
+    redo = set()
+    for m in metas:
+        if m.get("type") != "match" or m.get("map") not in r.get("ok", []): continue
+        try: dd = json.load(open(os.path.join(d, m["id"] + ".json"), encoding="utf-8"))
+        except Exception: continue
+        if dd.get("wallCheck") is False: redo.add(m["file"])
+    if redo:
+        log(f"maps: redoing {len(redo)} match(es) that are missing fights: {', '.join(sorted(redo))}")
+        reprocess(redo)
 
 def build_site():
     p = subprocess.run([PY, "-I", os.path.join(APP, "tools", "build_site.py"), APP, SITE, "--demos", DATA,
@@ -382,6 +420,8 @@ def run_all(check=True):
         for name, fn in [("steam", steam_stats), ("friends", friend_stats)] + ([("check", check_matches)] if check else []) + [("process", process_inbox)]:
             try: fn()
             except Exception as e: log(f"{name} error: {e}")
+        try: check_maps()
+        except Exception as e: log(f"maps error: {e}")
         build_site()
 
 # ---------- match-over listener (CS2 Game State Integration) ----------
@@ -715,6 +755,8 @@ if __name__ == "__main__":
         elif cmd == "tunnel": tunnel()
         elif cmd == "reprocess":
             with RunLock(): reprocess(); build_site()
+        elif cmd == "maps":
+            with RunLock(): check_maps(force=True); build_site()
         else: print(__doc__)
     except Exception as e:
         log(f"{cmd} failed: {e}"); sys.exit(1)

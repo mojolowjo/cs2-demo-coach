@@ -54,7 +54,8 @@ def summarize(dd):
     return {"id": dd["id"], "label": dd["label"], "file": dd["file"], "date": dd["date"], "time": dd["time"], "map": dd["map"],
             "type": dd["type"], "category": dd.get("category"), "server": dd.get("server"), "score": dd.get("score"),
             "duration": dd.get("duration"), "me": me, "stats": dd.get("stats"), "line": line,
-            "fights": dd.get("fights"), "lobbyDelay": dd.get("lobbyDelay"), "aim": aim_headline(dd.get("aim")),
+            "fights": dd.get("fights"), "wallCheck": dd.get("wallCheck"), "wallCheckError": dd.get("wallCheckError"),
+            "lobbyDelay": dd.get("lobbyDelay"), "aim": aim_headline(dd.get("aim")),
             "segs": [{"label": sg["label"], "winner": sg["winner"], "myTeam": sg["myTeam"]} for sg in dd["segments"]],
             "thumb": {"bounds": dd["bounds"], "radar": dd.get("radar"), "path": path, "kills": kills}}
 
