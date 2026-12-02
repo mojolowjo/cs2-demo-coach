@@ -39,12 +39,15 @@ def export(label, path, overrides=None, category=None, steamid=None):
     fs = ev["player_footstep"].to_pandas() if "player_footstep" in ev.names else pd.DataFrame(columns=["tick", "userid"])
     header = d.header if isinstance(d.header, dict) else {}
     map_name = header.get("map_name", "")
-    vc = get_checker(map_name) if map_name else None
+    from provenance import demo_client_version, pick_map_data, stamp
+    map_tag, map_exact = pick_map_data(demo_client_version(header))   # map data from the demo's own game version
+    vc = get_checker(map_name, map_tag) if map_name else None
     radar = None
     try:  # real radar image + its world->pixel transform, copied next to the output file
         from awpy import data as awdata
         import shutil, os
-        src = awdata.radar_path(map_name); md = awdata.map_data()[map_name]
+        v = int(map_tag) if map_tag else None
+        src = awdata.radar_path(map_name, v); md = awdata.map_data(v)[map_name]
         fname = f"radar_{map_name}.png"; shutil.copy(src, os.path.join(OUT_DIR, fname))
         radar = dict(file=fname, pos_x=md["pos_x"], pos_y=md["pos_y"], scale=md["scale"])
     except Exception as e:
@@ -197,7 +200,8 @@ def export(label, path, overrides=None, category=None, steamid=None):
     from cs2coach import CHECKER_ERROR
     return dict(label=label, file=os.path.basename(path), map=map_name, me=me, radar=radar, wallCheck=vc is not None,
                 wallCheckError=None if vc is not None else CHECKER_ERROR.get(map_name, "map wall data not installed"),
-                fights=fights if vc is not None else None,   # no wall check = no fights; don't show zeros lobbyDelay=lobby, aim=aim,
+                fights=fights if vc is not None else None,   # no wall check = no fights; don't show zeros
+                provenance=stamp(header, map_tag, map_exact), lobbyDelay=lobby, aim=aim,
                 type=kind, category=cat, humans=humans, bots=bots, server=header.get("server_name", ""),
                 score=[won, lost] if len(rounds) else None,
                 duration=round(float(header.get("playback_time", 0) or 0)), stats=stats,

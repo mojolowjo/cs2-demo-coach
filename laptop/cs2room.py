@@ -7,6 +7,8 @@ usage (from CS2Room\\.venv\\Scripts\\python.exe):
   cs2room.py process    only parse demos in demos\\inbox, add them to match history, archive them
   cs2room.py build      only rebuild site\\
   cs2room.py reprocess  run every archived demo through the current tools again (after updates)
+  cs2room.py backup     copy the demo archive and all results (incl. history snapshots) to the cloud-synced backup folder
+                        (config\\backup.json {"dir": "..."}; default: your Dropbox or OneDrive folder). Daily from "run" too
   cs2room.py maps       check the map data (wall geometry) is current and loads; repair it and redo matches without fights
                         (also runs once a day from "run")
   cs2room.py serve      web server for site\\ on port 8080, with the "Check for new matches" button (POST /api/check)
@@ -399,6 +401,56 @@ def check_maps(force=False):
         log(f"maps: redoing {len(redo)} match(es) that are missing fights: {', '.join(sorted(redo))}")
         reprocess(redo)
 
+def check_archive():
+    """Every processed demo should have its .dem archived (Valve's download links expire, so it can't be fetched again)."""
+    d = os.path.join(DATA, "demos")
+    files = [json.load(open(os.path.join(d, f), encoding="utf-8")).get("file") for f in (os.listdir(d) if os.path.isdir(d) else [])
+             if f.endswith(".meta.json")]
+    have = {f[:-4] for r, _, fs in os.walk(ARCHIVE) for f in fs if f.endswith(".dem.zip")}
+    missing = sorted(f for f in files if f and f not in have)
+    log(f"archive: {len(files) - len(missing)} of {len(files)} demos archived" + (f"; NO DEMO (can't be re-parsed): {', '.join(missing)}" if missing else ""))
+    return missing
+
+def backup_dir():
+    try:
+        d = json.load(open(os.path.join(CONFIG, "backup.json"), encoding="utf-8")).get("dir")
+        if d: return d
+    except Exception: pass
+    home = os.path.expanduser("~")
+    for c in [os.path.join(home, "Dropbox"), os.environ.get("OneDrive"), os.environ.get("OneDriveConsumer"), os.path.join(home, "OneDrive")]:
+        if c and os.path.isdir(c): return c
+    return None
+
+def backup():
+    """Copy new or changed files of demos\\archive and data\\ (results, history snapshots, owners, Steam stats) into
+    <backup folder>\\CS2Room-backup. Never deletes anything there, and never copies config\\ (secrets)."""
+    import shutil
+    base = backup_dir()
+    if not base:
+        log("backup: no Dropbox or OneDrive folder found; put {\"dir\": \"D:\\\\somewhere\"} in config\\backup.json"); return 0
+    dest = os.path.join(base, "CS2Room-backup")
+    n = size = 0
+    for src_root, name in [(ARCHIVE, os.path.join("demos", "archive")), (DATA, "data")]:
+        for r, _, fs in os.walk(src_root):
+            for f in fs:
+                if f.endswith(".tmp"): continue
+                a = os.path.join(r, f); b = os.path.join(dest, name, os.path.relpath(a, src_root))
+                sa = os.stat(a)
+                if os.path.exists(b):
+                    sb = os.stat(b)
+                    if sb.st_size == sa.st_size and int(sb.st_mtime) >= int(sa.st_mtime): continue
+                os.makedirs(os.path.dirname(b), exist_ok=True)
+                shutil.copy2(a, b + ".part"); os.replace(b + ".part", b)
+                n += 1; size += sa.st_size
+    log(f"backup: {n} file(s), {size / 1e6:.0f} MB copied to {dest}")
+    return n
+
+def daily(name, fn):
+    st = load_state(); today = datetime.date.today().isoformat()
+    if st.get("daily_" + name) == today: return
+    fn()
+    st = load_state(); st["daily_" + name] = today; save_state(st)
+
 def build_site():
     p = subprocess.run([PY, "-I", os.path.join(APP, "tools", "build_site.py"), APP, SITE, "--demos", DATA,
                         "--steam", os.path.join(DATA, "steam", "latest.json")], capture_output=True, text=True, **NO_WINDOW)
@@ -422,6 +474,9 @@ def run_all(check=True):
             except Exception as e: log(f"{name} error: {e}")
         try: check_maps()
         except Exception as e: log(f"maps error: {e}")
+        for name, fn in [("archive", check_archive), ("backup", backup)]:
+            try: daily(name, fn)
+            except Exception as e: log(f"{name} error: {e}")
         build_site()
 
 # ---------- match-over listener (CS2 Game State Integration) ----------
@@ -755,6 +810,7 @@ if __name__ == "__main__":
         elif cmd == "tunnel": tunnel()
         elif cmd == "reprocess":
             with RunLock(): reprocess(); build_site()
+        elif cmd == "backup": check_archive(); backup()
         elif cmd == "maps":
             with RunLock(): check_maps(force=True); build_site()
         else: print(__doc__)

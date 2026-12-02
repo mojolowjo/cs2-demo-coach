@@ -57,12 +57,12 @@ EYE = 64  # standing eye height in units (crouching is not modeled yet)
 
 CHECKER_ERROR = {}   # map name -> why the wall check didn't load (shown on the site and in the laptop log)
 
-def get_checker(map_name):
+def get_checker(map_name, version=None):
     """Exact wall check from awpy map geometry. None if the map data isn't installed or is broken (run setup.sh,
     or on the laptop `cs2room.py maps`). The reason is kept in CHECKER_ERROR[map_name]."""
     try:
         from awpy import VisibilityChecker
-        return VisibilityChecker(map_name)
+        return VisibilityChecker(map_name, version=int(version)) if version else VisibilityChecker(map_name)
     except Exception as e:
         CHECKER_ERROR[map_name] = f"{type(e).__name__}: {e}"[:300]
         print(f"(wall check unavailable: {CHECKER_ERROR[map_name]})")
