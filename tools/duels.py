@@ -59,8 +59,36 @@ def _yaw_off(mx, my, myaw, ex, ey):
     yaw = math.degrees(math.atan2(ey - my, ex - mx))
     return (yaw - myaw + 180) % 360 - 180
 
-def find_duels(t, me, seg, vc, lag, shots, damages, kills, eye=64):
-    """Duels between me and each enemy inside one round. t: ticks with X,Y,Z,yaw,velocity,health,team_num,name."""
+COVER_STEPS = list(range(8, 168, 8))   # lateral steps (units) tried when measuring how far each player is from cover
+
+def cover(vc, a, b, eye=64):
+    """How far each player could step sideways (left/right of the line between them) before the line of sight breaks.
+    a, b: (x, y, z) feet positions of me and the enemy. Returns {"me": [left, right], "him": [left, right]} in units;
+    None for a side means still visible after 160 units (open there). Small = right next to an edge (tight angle)."""
+    ax, ay, az = a; bx, by, bz = b
+    dx, dy = bx - ax, by - ay; L = math.hypot(dx, dy) or 1.0
+    nx, ny = -dy / L, dx / L                  # left of the line, seen from me looking at him
+    starts, ends = [], []
+    for who in ("me", "him"):
+        for side in (1, -1):
+            for st in COVER_STEPS:
+                ox, oy = nx * side * st, ny * side * st
+                if who == "me": starts.append((ax + ox, ay + oy, az + eye)); ends.append((bx, by, bz + eye))
+                else:           starts.append((ax, ay, az + eye)); ends.append((bx + ox, by + oy, bz + eye))
+    vis = np.asarray(vc.is_visible_many(np.array(starts, "float64"), np.array(ends, "float64")).to_list(), dtype=bool)
+    out, k = {}, 0
+    for who in ("me", "him"):
+        sides = []
+        for side in (1, -1):
+            v = vis[k:k + len(COVER_STEPS)]; k += len(COVER_STEPS)
+            blocked = np.flatnonzero(~v)
+            sides.append(COVER_STEPS[blocked[0]] if len(blocked) else None)
+        out[who] = sides
+    return out
+
+def find_duels(t, me, seg, vc, lag, shots, damages, kills, eye=64, ping=None):
+    """Duels between me and each enemy inside one round. t: ticks with X,Y,Z,yaw,velocity,health,team_num,name(,place).
+    ping: optional {name: Series(tick -> scoreboard ping ms)}."""
     from cs2coach import los_series
     fe, end, my_team = seg["fe"], seg["end"], seg["myTeam"]
     R = t[(t.tick >= fe) & (t.tick <= end)]
@@ -128,7 +156,28 @@ def find_duels(t, me, seg, vc, lag, shots, damages, kills, eye=64):
             else:
                 a, b = int(dm_me.dmg_health.sum()), int(dm_him.dmg_health.sum())
                 res = "won on damage" if a > b else "lost on damage" if b > a else "even"
-            out.append({"tick": t0, "enemy": en, "peek": peek, "myDelay": round(my_d) if my_d is not None else None,
+            ex, ey, ez = float(g.loc[t0, "X"]), float(g.loc[t0, "Y"]), float(g.loc[t0, "Z"])
+            uz = float(u.loc[t0, "Z"])
+            # cover is measured at the fight moment (first shot by either of us, else 0.25 s in), not when the line first
+            # opened: at the opening tick someone is always right at the edge by definition
+            shots_in = [x for x in list(mine) + list(his) if x >= t0]
+            tm_i = min(int(np.searchsorted(ticks, min(shots_in) if shots_in else t0 + 16)), n - 1)
+            while tm_i > i and not clear[tm_i]: tm_i -= 1      # last tick before then with a clear line (he may have ducked out)
+            tm = int(ticks[tm_i])
+            try:
+                cov = cover(vc, (float(u.loc[tm, "X"]), float(u.loc[tm, "Y"]), float(u.loc[tm, "Z"])),
+                            (float(g.loc[tm, "X"]), float(g.loc[tm, "Y"]), float(g.loc[tm, "Z"])), eye)
+                cov["tick"] = tm
+            except Exception: cov = None
+            place = lambda df: (str(df.loc[t0, "place"]) if "place" in df.columns and isinstance(df.loc[t0, "place"], str) else "")
+            ping = ping or {}
+            my_p, en_p = at(ping.get(me), t0), at(ping.get(en), t0)
+            out.append({"tick": t0, "enemy": en, "peek": peek,
+                        "myPing": round(my_p) if my_p is not None else None, "hisPing": round(en_p) if en_p is not None else None,
+                        "me": [round(float(ux)), round(float(uy)), round(uz)], "him": [round(ex), round(ey), round(ez)],
+                        "myPlace": place(u), "hisPlace": place(g),
+                        "bearing": round(math.degrees(math.atan2(ey - uy, ex - ux)) % 360), "height": round(ez - uz),
+                        "mySpeed": round(v_me), "hisSpeed": round(v_en), "cover": cov, "myDelay": round(my_d) if my_d is not None else None,
                         "hisDelay": round(en_d) if en_d is not None else None, "edge": edge, "appear": int(round(appear)),
                         "kind": kind, "reaction": react, "flick": flick, "offset": round(off0, 1), "result": res,
                         "dist": round(math.hypot(ux - g.loc[t0, "X"], uy - g.loc[t0, "Y"]))})
@@ -141,10 +190,11 @@ def find_duels(t, me, seg, vc, lag, shots, damages, kills, eye=64):
 def fight_summary(segments, me_delays=None):
     duels = [d for s in segments for d in s.get("duels", [])]
     won = lambda ds: sum(1 for d in ds if d["result"].startswith("won"))
-    def wr(ds): return {"n": len(ds), "won": won(ds)}
+    lost = lambda ds: sum(1 for d in ds if d["result"].startswith("lost"))
+    def wr(ds): return {"n": len(ds), "won": won(ds), "lost": lost(ds)}
     reacts = [d["reaction"] for d in duels if d["kind"] == "reaction" and d["reaction"] is not None]
     return {
-        "duels": len(duels), "won": won(duels),
+        "duels": len(duels), "won": won(duels), "lost": lost(duels),
         "peek": wr([d for d in duels if d["peek"] == "you"]), "hold": wr([d for d in duels if d["peek"] == "him"]),
         "edgeFor": wr([d for d in duels if d["edge"] is not None and d["edge"] > 20]),
         "edgeAgainst": wr([d for d in duels if d["edge"] is not None and d["edge"] < -20]),

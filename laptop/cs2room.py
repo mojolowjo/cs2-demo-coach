@@ -7,6 +7,10 @@ usage (from CS2Room\\.venv\\Scripts\\python.exe):
   cs2room.py process    only parse demos in demos\\inbox, add them to match history, archive them
   cs2room.py build      only rebuild site\\
   cs2room.py reprocess  run every archived demo through the current tools again (after updates)
+  cs2room.py backup     copy the demo archive and all results (incl. history snapshots) to the cloud-synced backup folder
+                        (config\\backup.json {"dir": "..."}; default: your Dropbox or OneDrive folder). Daily from "run" too
+  cs2room.py maps       check the map data (wall geometry) is current and loads; repair it and redo matches without fights
+                        (also runs once a day from "run")
   cs2room.py serve      web server for site\\ on port 8080, with the "Check for new matches" button (POST /api/check)
                         and "Sign in through Steam" (/auth/steam): through the tunnel only signed-in, allowed players can check
   cs2room.py listen     match-over listener for CS2 Game State Integration (port 3000); runs the pipeline after a match ends
@@ -301,6 +305,12 @@ def check_matches():
     log(f"{got} new demo(s) downloaded")
     return got
 
+def tool_warnings(name, out):
+    """Log the tools' "(... unavailable/failed ...)" notes, e.g. a map whose wall data didn't load (fights then missing)."""
+    for line in (out or "").splitlines():
+        if line.startswith("(") and ("unavailable" in line or "failed" in line):
+            log(f"WARNING {name}: {line.strip('()')[:300]}")
+
 # ---------- process inbox ----------
 def process_inbox():
     os.makedirs(INBOX, exist_ok=True)
@@ -321,6 +331,7 @@ def process_inbox():
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, **NO_WINDOW)
         if p.returncode != 0:
             log(f"FAILED {f}: {(p.stderr or p.stdout)[-400:]}"); continue
+        tool_warnings(f, p.stdout)
         d = datetime.datetime.strptime(when, "%Y-%m-%d %H:%M")
         out = os.path.join(ARCHIVE, f"{d:%Y}", f"{d:%m}"); os.makedirs(out, exist_ok=True)
         with zipfile.ZipFile(os.path.join(out, f + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
@@ -330,8 +341,9 @@ def process_inbox():
     log(f"processed {len(demos)} demo(s)")
     return len(demos)
 
-def reprocess():
-    """Run every archived demo through the current tools again (new stats/fights after an update). Keeps labels and dates."""
+def reprocess(only=None):
+    """Run every archived demo through the current tools again (new stats/fights after an update). Keeps labels and dates.
+    only: set of demo file names to redo (default: all)."""
     import tempfile
     metas = {}
     d = os.path.join(DATA, "demos")
@@ -346,6 +358,7 @@ def reprocess():
     done = 0
     for z in sorted(zips):
         name = os.path.basename(z)[:-4]
+        if only is not None and name not in only: continue
         m = metas.get(name)
         if not m: log(f"reprocess: no saved date/label for {name}, skipped"); continue
         with tempfile.TemporaryDirectory() as tmp:
@@ -357,9 +370,86 @@ def reprocess():
             log(f"reprocessing {name}")
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, **NO_WINDOW)
             if p.returncode != 0: log(f"FAILED {name}: {(p.stderr or p.stdout)[-400:]}"); continue
+            tool_warnings(name, p.stdout)
             done += 1
     log(f"reprocessed {done} demo(s)")
     return done
+
+def check_maps(force=False):
+    """Once a day (or when forced): make sure the awpy map data is the newest release and every map we play loads its wall
+    check; tools/check_maps.py repairs it. Then redo matches that were processed while their map's wall data was broken."""
+    st = load_state()
+    today = datetime.date.today().isoformat()
+    if not force and st.get("maps_checked") == today: return
+    d = os.path.join(DATA, "demos")
+    metas = [json.load(open(os.path.join(d, f), encoding="utf-8")) for f in (os.listdir(d) if os.path.isdir(d) else []) if f.endswith(".meta.json")]
+    p = subprocess.run([PY, "-I", os.path.join(APP, "tools", "check_maps.py")], capture_output=True, text=True, timeout=3600, **NO_WINDOW)
+    try: r = json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception:
+        log(f"maps: check failed: {(p.stderr or p.stdout)[-300:]}"); return
+    log(f"maps: awpy-data {r.get('version')} (newest {r.get('latest') or 'unknown'}){', downloaded' if r.get('updated') else ''}; "
+        f"{len(r.get('ok', []))} ok" + (f"; BROKEN: {', '.join(f'{m} ({e})' for m, e in r['broken'].items())}" if r.get("broken") else ""))
+    st = load_state(); st["maps_checked"] = today; save_state(st)
+    # matches whose fights are missing because the wall check didn't load, on a map that loads now
+    redo = set()
+    for m in metas:
+        if m.get("type") != "match" or m.get("map") not in r.get("ok", []): continue
+        try: dd = json.load(open(os.path.join(d, m["id"] + ".json"), encoding="utf-8"))
+        except Exception: continue
+        if dd.get("wallCheck") is False: redo.add(m["file"])
+    if redo:
+        log(f"maps: redoing {len(redo)} match(es) that are missing fights: {', '.join(sorted(redo))}")
+        reprocess(redo)
+
+def check_archive():
+    """Every processed demo should have its .dem archived (Valve's download links expire, so it can't be fetched again)."""
+    d = os.path.join(DATA, "demos")
+    files = [json.load(open(os.path.join(d, f), encoding="utf-8")).get("file") for f in (os.listdir(d) if os.path.isdir(d) else [])
+             if f.endswith(".meta.json")]
+    have = {f[:-4] for r, _, fs in os.walk(ARCHIVE) for f in fs if f.endswith(".dem.zip")}
+    missing = sorted(f for f in files if f and f not in have)
+    log(f"archive: {len(files) - len(missing)} of {len(files)} demos archived" + (f"; NO DEMO (can't be re-parsed): {', '.join(missing)}" if missing else ""))
+    return missing
+
+def backup_dir():
+    try:
+        d = json.load(open(os.path.join(CONFIG, "backup.json"), encoding="utf-8")).get("dir")
+        if d: return d
+    except Exception: pass
+    home = os.path.expanduser("~")
+    for c in [os.path.join(home, "Dropbox"), os.environ.get("OneDrive"), os.environ.get("OneDriveConsumer"), os.path.join(home, "OneDrive")]:
+        if c and os.path.isdir(c): return c
+    return None
+
+def backup():
+    """Copy new or changed files of demos\\archive and data\\ (results, history snapshots, owners, Steam stats) into
+    <backup folder>\\CS2Room-backup. Never deletes anything there, and never copies config\\ (secrets)."""
+    import shutil
+    base = backup_dir()
+    if not base:
+        log("backup: no Dropbox or OneDrive folder found; put {\"dir\": \"D:\\\\somewhere\"} in config\\backup.json"); return 0
+    dest = os.path.join(base, "CS2Room-backup")
+    n = size = 0
+    for src_root, name in [(ARCHIVE, os.path.join("demos", "archive")), (DATA, "data")]:
+        for r, _, fs in os.walk(src_root):
+            for f in fs:
+                if f.endswith(".tmp"): continue
+                a = os.path.join(r, f); b = os.path.join(dest, name, os.path.relpath(a, src_root))
+                sa = os.stat(a)
+                if os.path.exists(b):
+                    sb = os.stat(b)
+                    if sb.st_size == sa.st_size and int(sb.st_mtime) >= int(sa.st_mtime): continue
+                os.makedirs(os.path.dirname(b), exist_ok=True)
+                shutil.copy2(a, b + ".part"); os.replace(b + ".part", b)
+                n += 1; size += sa.st_size
+    log(f"backup: {n} file(s), {size / 1e6:.0f} MB copied to {dest}")
+    return n
+
+def daily(name, fn):
+    st = load_state(); today = datetime.date.today().isoformat()
+    if st.get("daily_" + name) == today: return
+    fn()
+    st = load_state(); st["daily_" + name] = today; save_state(st)
 
 def build_site():
     p = subprocess.run([PY, "-I", os.path.join(APP, "tools", "build_site.py"), APP, SITE, "--demos", DATA,
@@ -381,6 +471,11 @@ def run_all(check=True):
     with RunLock():
         for name, fn in [("steam", steam_stats), ("friends", friend_stats)] + ([("check", check_matches)] if check else []) + [("process", process_inbox)]:
             try: fn()
+            except Exception as e: log(f"{name} error: {e}")
+        try: check_maps()
+        except Exception as e: log(f"maps error: {e}")
+        for name, fn in [("archive", check_archive), ("backup", backup)]:
+            try: daily(name, fn)
             except Exception as e: log(f"{name} error: {e}")
         build_site()
 
@@ -715,6 +810,9 @@ if __name__ == "__main__":
         elif cmd == "tunnel": tunnel()
         elif cmd == "reprocess":
             with RunLock(): reprocess(); build_site()
+        elif cmd == "backup": check_archive(); backup()
+        elif cmd == "maps":
+            with RunLock(): check_maps(force=True); build_site()
         else: print(__doc__)
     except Exception as e:
         log(f"{cmd} failed: {e}"); sys.exit(1)

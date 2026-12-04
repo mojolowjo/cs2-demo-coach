@@ -28,7 +28,20 @@ Copy each attached demo into its own folder in the scratchpad. Run scripts with 
 - `tools/export_replay.py OUT/demos.json [--merge OLD/demos.json] --demo "Label" DEMO.dem "YYYY-MM-DD HH:MM" [...] [--type practice]`
   Builds the data for the replay page (positions, wall check, shots, awpy stats, score, date) and copies `radar_<map>.png` next to it.
   WHEN is the local date/time the game was played (ask m0j or use the chat time); it drives the match history.
-- `tools/duels.py`: ping, TrueView screen delay per player, fight detection (who peeked, head start, reaction, outcome).
+- `tools/duels.py`: ping, TrueView screen delay per player, fight detection (who peeked, head start, reaction, outcome), plus per fight:
+  scoreboard ping both sides, both positions and callouts, bearing, height difference, speeds, and cover (sideways units each player
+  could step before the line breaks, measured at the fight moment; blank/None = open past 160u). `tools/build_site.py` writes every
+  fight to `site/fights.csv` (linked from the home page's "Fights & ping by match"). Fight W-L counts only fights where someone got hurt.
+- `tools/check_maps.py [MAP ...] [--no-update]`: awpy map data health check (newest release? does each map's wall check load?) and
+  repair. The laptop runs it daily (`cs2room.py maps` to force) and redoes matches saved with `wallCheck: false` (no fights).
+  `export_replay.py` stores `wallCheckError` and `fights: null` when the wall check didn't load, and the laptop log gets a WARNING.
+- Results are kept forever: `store.write_demo` snapshots the previous `<id>.json` to `STORE/history/<id>/<processedAt>.json.gz`
+  before replacing it. Every result has `provenance` (processedAt, tools hash, awpy/demoparser2 versions, awpy-data release used,
+  the demo's CS2 ClientVersion from `game_directory`, build). `tools/provenance.py` picks the newest awpy-data release that is not
+  newer than the demo (downloads it if needed), so old demos are re-parsed with the map geometry of their own game version.
+- Laptop, daily from `run` (or `cs2room.py backup`): `check_archive()` logs demos with no archived .dem (can't be re-parsed),
+  and `backup()` copies `demos\archive` and `data\` (never `config\`) to `<Dropbox or OneDrive>\CS2Room-backup`, or the
+  `dir` in `config\backup.json`. It only adds/updates files there, never deletes.
 - `tools/aim.py DEMO.dem [--reaction 150 220] [--json OUT]`: aim practice breakdown (click timing vs crosshair landing on the head,
   flick shape/corrections/overshoot, tracking lag and catch-up surges). Runs automatically in export for practice demos.
   Method, calibration and m0j's numbers (reaction 150–220 ms, 800 DPI × 1 sens, his track-then-click drill): `docs/aim.md`.
