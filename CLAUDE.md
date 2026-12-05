@@ -31,7 +31,7 @@ Copy each attached demo into its own folder in the scratchpad. Run scripts with 
 - `tools/duels.py`: ping, TrueView screen delay per player, fight detection (who peeked, head start, reaction, outcome).
 - `tools/aim.py DEMO.dem [--reaction 150 220] [--json OUT]`: aim practice breakdown (click timing vs crosshair landing on the head,
   flick shape/corrections/overshoot, tracking lag and catch-up surges). Runs automatically in export for practice demos.
-  Method, calibration and m0j's numbers (reaction 150–220 ms, 800 DPI × 1 sens, his track-then-click drill): `docs/aim.md`.
+  Method, calibration and m0j's numbers (reaction 150–220 ms, 800 DPI × 0.75 sens, his track-then-click drill): `docs/aim.md`.
 - `replay/index.html`: **m0j's CS2 ROOM** (published artifact: https://claude.ai/artifact/VNDU3fgne8WG5TGgzpZ2rY).
   Home (career stats, recent games) → Match history (`#history`: Year → Month → Day/Week/Month groups, numbered Match 1, 2, 3 within
   each group) → replay (`#demo-N`, `#demo-N-rK`) with radar / "your eyes" (wall check) views, "what you knew", kill feed, shot table,
