@@ -44,11 +44,20 @@ def log(msg):
 def dotnet():
     """The .NET SDK: on PATH, or the per-user install setup.ps1 makes (%LOCALAPPDATA%\\Microsoft\\dotnet)."""
     exe = "dotnet.exe" if os.name == "nt" else "dotnet"
-    cands = [shutil.which("dotnet")]
+    cands = []
     if os.environ.get("LOCALAPPDATA"):
         cands.append(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "dotnet", exe))
+    cands.append(shutil.which("dotnet"))
     cands += [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "dotnet", exe), os.path.expanduser("~/.dotnet/dotnet")]
-    return next((c for c in cands if c and os.path.exists(c)), None)
+    # the first one that has a .NET 10+ SDK (an older machine-wide .NET 8 can come first on PATH)
+    for c in dict.fromkeys(c for c in cands if c and os.path.exists(c)):
+        try:
+            sdks = subprocess.run([c, "--list-sdks"], capture_output=True, text=True, timeout=60, **NO_WINDOW).stdout
+        except Exception:
+            continue
+        if any(l.split(".")[0].isdigit() and int(l.split(".")[0]) >= 10 for l in sdks.splitlines()):
+            return c
+    return None
 
 
 def src_hash():
@@ -60,7 +69,9 @@ def src_hash():
 
 
 def tool_exe():
-    return os.path.join(TOOL_DIR, "fnreplay.exe" if os.name == "nt" else "fnreplay")
+    # run as "dotnet fnreplay.dll" with the .NET 10 dotnet we picked: the .exe launcher would look for the runtime in
+    # C:\Program Files\dotnet, which on the laptop only has .NET 8
+    return os.path.join(TOOL_DIR, "fnreplay.dll")
 
 
 def build(force=False):
@@ -74,7 +85,7 @@ def build(force=False):
         log("the .NET 10 SDK isn't installed; run CS2Room\\app\\laptop\\setup.ps1 once")
         return False
     log("building the replay parser (first time downloads it from NuGet, about a minute)")
-    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_ROOT=os.path.dirname(dn))
     r = subprocess.run([dn, "publish", SRC, "-c", "Release", "-o", TOOL_DIR, "--nologo",
                         "--artifacts-path", os.path.join(FN, "tools", "fnreplay-build")],   # bin/obj stay out of app\
                        capture_output=True, text=True, env=env, **NO_WINDOW)
@@ -115,7 +126,10 @@ def add_clock(d):
 
 
 def parse(path):
-    r = subprocess.run([tool_exe(), path], capture_output=True, text=True, encoding="utf-8", timeout=600, **NO_WINDOW)
+    dn = dotnet()
+    if not dn:
+        raise RuntimeError("the .NET 10 SDK isn't installed; run setup.ps1")
+    r = subprocess.run([dn, tool_exe(), path], capture_output=True, text=True, encoding="utf-8", timeout=600, **NO_WINDOW)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"exit {r.returncode}")
     d = json.loads(r.stdout)
