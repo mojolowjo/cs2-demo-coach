@@ -17,7 +17,8 @@ Write-Host "CS2Room folder: $Root" -ForegroundColor Cyan
 
 # 1. Folders, and seed local match data from the repo copy the first time
 foreach ($d in "site", "data", "demos\inbox", "demos\archive", "config", "logs") { New-Item -ItemType Directory -Force -Path (Join-Path $Root $d) | Out-Null }
-if (-not (Test-Path "$Root\data\demos.json")) { Copy-Item "$App\replay\demos.json" "$Root\data\"; Copy-Item "$App\replay\radar_*.png" "$Root\data\" }
+# (only on a brand-new install: skip when the laptop's history was already migrated or the repo no longer ships a starter file)
+if (-not (Test-Path "$Root\data\demos.json") -and -not (Test-Path "$Root\data\demos.json.migrated") -and (Test-Path "$App\replay\demos.json")) { Copy-Item "$App\replay\demos.json" "$Root\data\"; Copy-Item "$App\replay\radar_*.png" "$Root\data\" -ErrorAction SilentlyContinue }
 
 function Refresh-Path { $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine") }
 
