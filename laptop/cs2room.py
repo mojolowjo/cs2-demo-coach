@@ -387,23 +387,31 @@ def run_all(check=True):
 # ---------- match-over listener (CS2 Game State Integration) ----------
 def listen():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    token = open(os.path.join(CONFIG, "gsi_token.txt")).read().strip()
-    state = {"phase": None, "busy": False}
+    token = gsi_token()
+    gsi_selfcheck()
+    state = {"phase": None, "busy": False, "again": False, "seen": 0.0, "bad": 0.0}
 
     def after_match():
         # Valve publishes the demo a few minutes after the match; keep checking until it shows up.
         state["busy"] = True
         try:
-            for wait in (120, 180, 300, 600, 1200, 1800):
-                time.sleep(wait)
-                try:
-                    with RunLock():
-                        steam_stats_safe()
-                        got = check_matches()
-                        process_inbox(); build_site()
-                    if got: return
-                except Exception as e:
-                    log(f"after-match run: {e}")
+            again = True
+            while again:
+                state["again"] = False                                     # set if another match ends while we wait
+                for wait in (120, 180, 300, 600, 1200, 1800):
+                    time.sleep(wait)
+                    try:
+                        with RunLock():
+                            steam_stats_safe()
+                            got = check_matches()
+                            process_inbox(); build_site()
+                        if got:
+                            log("match-over check: demo downloaded"); break
+                    except Exception as e:
+                        log(f"after-match run: {e}")
+                else:
+                    log("match-over check: no demo after 70 min; the 30-min backup check keeps looking")
+                again = state["again"]
         finally:
             state["busy"] = False
 
@@ -411,19 +419,78 @@ def listen():
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0)
             self.send_response(200); self.end_headers()
+            now, who = time.time(), self.client_address[0]
             try: msg = json.loads(body or b"{}")
-            except Exception: return
-            if msg.get("auth", {}).get("token") != token: return
+            except Exception:
+                log(f"CS2 signal from {who}: unreadable, ignored"); return
+            if msg.get("auth", {}).get("token") != token:
+                if now - state["bad"] > 600:                              # say it once, not every heartbeat
+                    log(f"CS2 signal from {who} ignored: wrong password. Copy the current config file to the gaming PC "
+                        f"(laptop/README.md, 'The gaming PC').")
+                state["bad"] = now
+                return
+            if now - state["seen"] > 600:                                 # CS2 sends a heartbeat every 60 s while it's open
+                log(f"CS2 is talking to the listener (from {who})")
+            state["seen"] = now
             # Only the map phase is used: we react to "the match is over", nothing else.
             phase = (msg.get("map") or {}).get("phase")
-            if phase == "gameover" and state["phase"] != "gameover" and not state["busy"]:
+            if phase == "gameover" and state["phase"] != "gameover":
                 log(f"match over on {(msg.get('map') or {}).get('name')}; checking for the demo over the next hour")
-                threading.Thread(target=after_match, daemon=True).start()
-            if phase: state["phase"] = phase
+                if state["busy"]: state["again"] = True                  # the running check starts over once it's done
+                else: threading.Thread(target=after_match, daemon=True).start()
+            state["phase"] = phase                                        # None in the main menu, so the next match counts again
         def log_message(self, *a): pass
 
     log(f"match-over listener on port {GSI_PORT}")
     ThreadingHTTPServer(("0.0.0.0", GSI_PORT), H).serve_forever()
+
+GSI_CFG = os.path.join(CONFIG, "gamestate_integration_cs2room.cfg")
+
+def gsi_token():
+    with open(os.path.join(CONFIG, "gsi_token.txt"), encoding="utf-8-sig") as fh:   # setup.ps1 may write a BOM
+        return fh.read().strip()
+
+def lan_ip():
+    """This laptop's address on the home network (the interface with the default route; no packet is sent)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9)); return s.getsockname()[0]
+    finally:
+        s.close()
+
+def gsi_config_text(ip):
+    """CS2's Game State Integration file for the gaming PC: only the map block, sent to this laptop."""
+    return (f'"CS2Room match over"\n{{\n  "uri"       "http://{ip}:{GSI_PORT}/"\n  "timeout"   "5.0"\n  "buffer"    "1.0"\n'
+            f'  "throttle"  "5.0"\n  "heartbeat" "60.0"\n  "auth" {{ "token" "{gsi_token()}" }}\n  "data" {{ "map" "1" }}\n}}\n')
+
+def gsi_selfcheck():
+    """At listener start: keep the gaming PC's config file pointing at this laptop, and say what could block the signal."""
+    import re
+    try: ip = lan_ip()
+    except Exception as e:
+        log(f"listener: couldn't read this laptop's network address ({e})"); return
+    try: old = open(GSI_CFG, encoding="utf-8-sig").read()
+    except FileNotFoundError: old = ""
+    m = re.search(r'"uri"\s+"http://([^:/"]+)', old)
+    if not m or m.group(1) != ip:
+        with open(GSI_CFG, "w", encoding="utf-8", newline="\n") as fh: fh.write(gsi_config_text(ip))
+        log(f"listener: laptop address is {ip} (CS2's config file had {m.group(1) if m else 'none'}); config file updated. "
+            f"Install it on the gaming PC again (laptop/README.md, 'The gaming PC').")
+    if os.name != "nt": return
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              "(Get-NetConnectionProfile | Select-Object -ExpandProperty NetworkCategory) -join ',';"
+                              "[bool](Get-NetFirewallRule -DisplayName 'CS2Room match signal' -ErrorAction SilentlyContinue)"],
+                             capture_output=True, text=True, timeout=30, **NO_WINDOW).stdout.split()
+        cats, rule = (out + ["", ""])[:2]
+        if "Public" in cats:
+            log(f"listener: Windows calls this network Public ({cats}), so it blocks CS2's signal on port {GSI_PORT}. "
+                "Set the Wi-Fi/Ethernet network to Private in Windows settings.")
+        if rule != "True":
+            log(f"listener: no Windows firewall rule for port {GSI_PORT}; re-run setup.ps1 (one admin prompt) to add it.")
+    except Exception as e:
+        log(f"listener: couldn't read the network/firewall settings ({e})")
 
 def steam_stats_safe():
     try: steam_stats()
@@ -572,6 +639,13 @@ def serve():
             q = urllib.parse.parse_qs(qs)
             if path == "/api/status": return self._json(200, status)
             if path == "/api/me": return self._json(200, self._me())
+            if path == "/gsi-config":                                    # CS2's config file for the gaming PC: home network only (holds the signal password)
+                if not self._local(): return self._json(403, {"message": "Only from the home network."})
+                try: body = open(GSI_CFG, "rb").read()
+                except FileNotFoundError: return self._json(404, {"message": "No config file yet; re-run setup.ps1."})
+                log(f"gaming PC config file fetched by {self.client_address[0]}")
+                self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
             if path == "/auth/steam":                                    # step 1: off to Steam's sign-in page
                 o = self._origin(); back = (q.get("r") or [""])[0]
                 ret = f"{o}/auth/return?" + urllib.parse.urlencode({"r": back})

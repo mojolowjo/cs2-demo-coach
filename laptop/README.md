@@ -26,7 +26,7 @@ CS2 config file for the gaming PC.
 | Task | When | What |
 |---|---|---|
 | CS2Room site | at logon, always on | `cs2room.py serve`: site\ on 8080 plus `GET /api/status`, `POST /api/check` (the page's "Check for new matches" button, shown only when served by the laptop) |
-| CS2Room listener | at logon, always on | `cs2room.py listen`: CS2 Game State Integration on port 3000. On "match over" it runs steam → check → process → build at +2, +5, +10, +20, +40, +70 min until the demo arrives |
+| CS2Room listener | at logon, always on | `cs2room.py listen`: CS2 Game State Integration on port 3000. On "match over" it runs steam → check → process → build at +2, +5, +10, +20, +40, +70 min until the demo arrives (starts over if another match ends meanwhile); keeps the gaming PC's config file pointing at the laptop's current address |
 | CS2Room backup check | every 30 min | `cs2room.py run` (catches matches the listener missed) |
 | CS2Room update | every 6 h | `update.ps1`: refresh `app\` from GitHub, rebuild the site |
 
@@ -39,9 +39,20 @@ CS2 config file for the gaming PC.
 - The GSI config only asks CS2 for the `map` block, and the listener only reacts to `map.phase == "gameover"`: post-match only.
 
 ## The gaming PC (Bazzite)
-Copy `config\gamestate_integration_cs2room.cfg` to
-`~/.local/share/Steam/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/` and restart CS2.
-It points at the laptop's IP; if the laptop's IP changes, re-run setup.ps1 and copy it again (or reserve the IP in the router).
+CS2 tells the laptop when a match ends through `gamestate_integration_cs2room.cfg` in CS2's cfg folder. To install or
+refresh it, run this on the gaming PC (at home; replace `LAPTOP_IP` with the address in the laptop's log line
+"listener: laptop address is ..." or setup's output), then restart CS2:
+```
+curl -fsS http://LAPTOP_IP:8080/gsi-config -o ~/.local/share/Steam/steamapps/common/"Counter-Strike Global Offensive"/game/csgo/cfg/gamestate_integration_cs2room.cfg
+```
+(If CS2 is installed in another Steam library, use that library's `steamapps/common/...` path.) `/gsi-config` only answers
+on the home network, never through the tunnel, because the file holds the signal password.
+
+Checking it works: with CS2 open, `logs\cs2room.log` shows "CS2 is talking to the listener" within a minute. If that never
+appears, the signal isn't reaching the laptop. At listener start the log also says if the laptop's address changed (the file
+is rewritten; install it again, or reserve the laptop's IP in the router), if Windows calls the network Public (that blocks
+port 3000: set it to Private), or if the firewall rule is missing (re-run setup.ps1). "wrong password" means the gaming PC
+has an old copy of the file.
 
 ## Claude's access
 This chat is linked to the laptop through the Claude desktop app with `CS2Room` granted. Claude works there through `device_bash`
