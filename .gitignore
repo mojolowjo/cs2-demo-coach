@@ -6,3 +6,8 @@ out/
 _site/
 __pycache__/
 *.pyc
+
+# Fortnite replays (large, contain account ids) and the built parser
+*.replay
+fortnite/fnreplay/bin/
+fortnite/fnreplay/obj/

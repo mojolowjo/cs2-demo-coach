@@ -1,5 +1,7 @@
 # One-time setup for CS2Room on m0j's Windows laptop. Safe to run again.
-#   powershell -ExecutionPolicy Bypass -File "$HOME\Documents\CS2Room\app\laptop\setup.ps1"
+#   powershell -ExecutionPolicy Bypass -File "$HOME\Documents\m0jRoom\CS2Room\app\laptop\setup.ps1"
+# When a FortniteRoom folder sits next to CS2Room (m0jRoom\FortniteRoom), it also installs the .NET 10 SDK for this user,
+# builds the Fortnite replay parser and registers the "FortniteRoom check" task (laptop/fortnite.py).
 #
 # Installs (for this user only): Python 3.12, Node.js LTS, CS2Room's own Python env + Node packages.
 # Encrypts config\secrets.local.json with Windows DPAPI (only this Windows account can read it) and deletes the plain copy.
@@ -54,6 +56,29 @@ if (-not (Test-Path "$App\laptop\node_modules\globaloffensive")) {
 }
 Write-Host "Node ready" -ForegroundColor Green
 
+# 4b. FortniteRoom (only when m0jRoom\FortniteRoom exists): .NET 10 SDK for this user + the replay parser.
+#     A failure here never stops the CS2 setup.
+$Fn = Join-Path (Split-Path $Root -Parent) "FortniteRoom"
+if (Test-Path $Fn) {
+  try {
+    foreach ($d in "replays\inbox", "replays\archive", "data\matches", "logs", "tools") { New-Item -ItemType Directory -Force -Path (Join-Path $Fn $d) | Out-Null }
+    $userDn = Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe"
+    $hasSdk = $false
+    foreach ($c in @((Get-Command dotnet -ErrorAction SilentlyContinue).Source, $userDn)) {
+      if ($c -and (Test-Path $c) -and ((& $c --list-sdks) -match "^1[0-9]\.")) { $hasSdk = $true }
+    }
+    if (-not $hasSdk) {
+      Write-Host "Installing the .NET 10 SDK for this user (reads Fortnite replays; no admin needed)..." -ForegroundColor Cyan
+      $inst = Join-Path $env:TEMP "dotnet-install.ps1"
+      Invoke-WebRequest -UseBasicParsing -Uri "https://dot.net/v1/dotnet-install.ps1" -OutFile $inst
+      & powershell -NoProfile -ExecutionPolicy Bypass -File $inst -Channel 10.0 -InstallDir (Join-Path $env:LOCALAPPDATA "Microsoft\dotnet")
+    }
+    & "$Venv\Scripts\python.exe" "$App\laptop\fortnite.py" build
+    if ($LASTEXITCODE -eq 0) { Write-Host "Fortnite replay parser ready" -ForegroundColor Green }
+    else { Write-Host "Fortnite parser build failed (see $Fn\logs\fortnite.log). CS2 is not affected." -ForegroundColor Yellow }
+  } catch { Write-Host "FortniteRoom setup failed: $($_.Exception.Message). CS2 is not affected; run setup again later." -ForegroundColor Yellow }
+}
+
 # 5. Secrets: encrypt with this Windows account (DPAPI), then remove the plain file
 $plain = Join-Path $Cfg "secrets.local.json"
 if (Test-Path $plain) {
@@ -92,6 +117,11 @@ Register-ScheduledTask -TaskName "CS2Room backup check" -Force -Settings $short 
 Register-ScheduledTask -TaskName "CS2Room update" -Force -Settings $short `
   -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Hours 6)) `
   -Action (New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$App\laptop\update.ps1`"") | Out-Null
+if (Test-Path $Fn) {
+  Register-ScheduledTask -TaskName "FortniteRoom check" -Force -Settings $short `
+    -Trigger (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(3) -RepetitionInterval (New-TimeSpan -Minutes 30)) `
+    -Action (New-ScheduledTaskAction -Execute $pyw -Argument "`"$App\laptop\fortnite.py`" run" -WorkingDirectory $Fn) | Out-Null
+}
 
 # 8. First run: stats, your latest match, site
 Write-Host "First run (Steam stats + your latest match; downloading a demo can take a minute)..." -ForegroundColor Cyan
