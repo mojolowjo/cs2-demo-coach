@@ -45,9 +45,16 @@ Copy each attached demo into its own folder in the scratchpad. Run scripts with 
 
 ## The laptop (main home now)
 m0j's Windows laptop runs everything locally: see `laptop/README.md`. Its match history lives in
-`C:\Users\mojol\Documents\CS2Room\data\demos.json`, not in this repo, and it gets code updates from this repo every 6 hours.
+`C:\Users\mojol\Documents\m0jRoom\CS2Room\data\demos.json`, not in this repo, and it gets code updates from this repo every 6 hours.
 When this chat is linked to the laptop, read `CS2Room\logs\cs2room.log` first when something seems off.
 After changing the tools, archived demos can be rebuilt with `cs2room.py reprocess` (keeps labels/dates).
+
+## m0jRoom and Fortnite
+The laptop folder is `Documents\m0jRoom\` with `CS2Room\` (everything above, unchanged inside) and `FortniteRoom\` next to it
+(moved Dec 2026 by `laptop/move-to-m0jRoom.ps1`; before that it was `Documents\CS2Room`). `laptop/fortnite.py` (task "FortniteRoom check",
+every 30 min) parses Fortnite `.replay` files from `FortniteRoom\replays\inbox` with `fortnite/fnreplay` (C#, FortniteReplayReader)
+into `FortniteRoom\data\matches\*.json`: eliminations and knocks with replay time and wall-clock time, mode, placement, stats.
+Format and timing notes: `fortnite/README.md`. Post-match only, like CS2.
 
 ## The public page (launcher)
 **https://mojolowjo.github.io/cs2-demo-coach/** is now only a launcher (`launcher/index.html`, published by `.github/workflows/pages.yml`).

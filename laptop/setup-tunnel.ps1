@@ -1,5 +1,5 @@
 # One-time setup for the Cloudflare tunnel (lets you open CS2 ROOM from anywhere through the GitHub launcher page).
-#   powershell -ExecutionPolicy Bypass -File "$HOME\Documents\CS2Room\app\laptop\setup-tunnel.ps1"
+#   powershell -ExecutionPolicy Bypass -File "$HOME\Documents\m0jRoom\CS2Room\app\laptop\setup-tunnel.ps1"
 # 1. asks for the GitHub key (fine-grained token, Contents: read and write, only the cs2-demo-coach repo) and stores it
 #    Windows-encrypted in config\github.dpapi (only your Windows user can read it; it never leaves this laptop)
 # 2. makes sure tools\cloudflared.exe is there
