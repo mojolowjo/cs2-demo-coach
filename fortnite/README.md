@@ -37,3 +37,12 @@ eliminations in the event list match the game's kill count exactly (3/3, 7/7); i
 credits some kills differently from who finished), so treat `stats.eliminations` as the official count, and the UTC offset comes out as a whole time zone. **Not yet checked on a current-season replay:**
 the first one m0j records is the real test. If Epic changes the format, the parse fails, the replay goes to `replays\failed`, and an
 update to the NuGet package (bump the version in `fnreplay.csproj`) plus `fortnite.py reprocess` fixes it.
+
+## Getting replays from the Bazzite PC (Syncthing, m0j's choice Dec 2026)
+- Laptop: `winget install BillStewart.SyncthingWindowsSetup` (starts at logon). Bazzite: `brew install syncthing` then
+  `brew services start syncthing`. Both have a web page at http://127.0.0.1:8384.
+- Share the Bazzite folder that holds Fortnite's `*.replay` files as **Send Only**; on the laptop accept it into
+  `m0jRoom\FortniteRoom\replays\inbox` as **Receive Only**. `fortnite.py` moves parsed replays out of the inbox; the laptop's
+  Syncthing then shows them as "locally deleted", which is fine: don't press "Revert local changes" (that would copy them all again).
+- Syncthing can copy a replay while Fortnite is still writing it. `fortnite.py` waits until a file hasn't changed for 5 minutes and
+  skips replays still marked live; if a newer copy of a parsed match arrives, it's parsed again and replaces the older summary.

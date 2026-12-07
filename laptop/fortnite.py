@@ -168,6 +168,9 @@ def handle(path, archive=True):
         if os.path.dirname(path) != FAILED:
             os.makedirs(FAILED, exist_ok=True); shutil.move(path, os.path.join(FAILED, name))
         return False
+    if d.get("is_live") and archive:
+        log(f"{name}: still being recorded (partial copy); waiting for the finished file")
+        return None
     out = summary_name(d, name)
     os.makedirs(MATCHES, exist_ok=True)
     tmp = os.path.join(MATCHES, out + ".json.tmp")
@@ -180,7 +183,7 @@ def handle(path, archive=True):
         os.makedirs(dest, exist_ok=True)
         target = os.path.join(dest, out + ".replay")
         if os.path.abspath(path) != os.path.abspath(target):
-            shutil.move(path, target)
+            os.replace(path, target)      # a newer copy of the same match replaces the older one
     s = short(d, out)
     log(f"{name} -> {out}: {d.get('playlist')}, placed {s['placement']}/{s['total_players']}, "
         f"{s['my_elims']} elims, {s['my_knocks']} knocks, {len(d.get('eliminations', []))} events in the match")
@@ -199,17 +202,18 @@ def ready():
 def run():
     if not ready():
         return 0
-    # skip files touched in the last 2 minutes: they may still be copying in
-    new = sorted(p for p in glob.glob(os.path.join(INBOX, "*.replay")) if datetime.datetime.now().timestamp() - os.path.getmtime(p) > 120)
+    # skip files changed in the last 5 minutes: they may still be recording or syncing in (Syncthing keeps the source's time)
+    new = sorted(p for p in glob.glob(os.path.join(INBOX, "*.replay")) if datetime.datetime.now().timestamp() - os.path.getmtime(p) > 300)
     if not new:
         build()      # keep the parser current so the first real replay is quick
         return 0
     if not build():
         return 1
-    ok = sum(handle(p) for p in new)
+    res = [handle(p) for p in new]
     write_index()
-    log(f"{ok}/{len(new)} new replay(s) parsed")
-    return 0 if ok == len(new) else 1
+    ok, waiting = sum(r is True for r in res), sum(r is None for r in res)
+    log(f"{ok}/{len(new)} new replay(s) parsed" + (f", {waiting} still recording" if waiting else ""))
+    return 0 if ok + waiting == len(new) else 1
 
 
 def reprocess():
@@ -219,9 +223,9 @@ def reprocess():
     ok = 0
     for p in files:
         if os.path.dirname(p) == FAILED:
-            ok += handle(p)
+            ok += handle(p) is True
         else:
-            ok += handle(p, archive=False)
+            ok += handle(p, archive=False) is True
     write_index()
     log(f"reprocess: {ok}/{len(files)} replay(s) parsed")
     return 0

@@ -65,6 +65,7 @@ var outp = new JsonObject
     // the replay header stores the recording PC's local clock (no time zone); laptop/fortnite.py works out the UTC offset
     ["replay_start_local"] = Iso(replay.Info.Timestamp, utc: false),
     ["length_ms"] = replay.Info.LengthInMs,
+    ["is_live"] = replay.Info.IsLive,   // true while Fortnite is still recording (a partly synced copy)
     ["friendly_name"] = replay.Info.FriendlyName,
     ["branch"] = replay.Header?.Branch,
     ["engine_network_version"] = replay.Info.NetworkVersion,
