@@ -41,7 +41,9 @@ update to the NuGet package (bump the version in `fnreplay.csproj`) plus `fortni
 ## Getting replays from the Bazzite PC (Syncthing, m0j's choice Dec 2026)
 - Laptop: `winget install BillStewart.SyncthingWindowsSetup` (starts at logon). Bazzite: `brew install syncthing` then
   `brew services start syncthing`. Both have a web page at http://127.0.0.1:8384.
-- Share the Bazzite folder that holds Fortnite's `*.replay` files as **Send Only**; on the laptop accept it into
+- m0j's Bazzite replay folder (Fortnite under Proton):
+  `/home/bazzite/.local/share/com.epicgames.eglv2/compat/compatdata/Fortnite/pfx/drive_c/users/steamuser/AppData/Local/FortniteGame/Saved/Demos`
+- Share that folder as **Send Only**; on the laptop accept it into
   `m0jRoom\FortniteRoom\replays\inbox` as **Receive Only**. `fortnite.py` moves parsed replays out of the inbox; the laptop's
   Syncthing then shows them as "locally deleted", which is fine: don't press "Revert local changes" (that would copy them all again).
 - Syncthing can copy a replay while Fortnite is still writing it. `fortnite.py` waits until a file hasn't changed for 5 minutes and
