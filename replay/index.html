@@ -1226,23 +1226,28 @@ details.rec > summary:hover { background: var(--panel-2); border-radius: 8px; }
     $("fights").querySelectorAll("tr[data-tick]").forEach(tr => { const go = (e) => { pause(); seek(+tr.dataset.tick - (e && e.shiftKey ? 0 : 32)); }; tr.onclick = go; tr.onkeydown = e => { if (e.key === "Enter") go(e); }; });
     $("fights").querySelectorAll("[data-pov-at]").forEach(b => b.onclick = (e) => { e.stopPropagation(); pause(); setPov("screen"); seek(+b.dataset.povAt); });
     const f = demo.fights;
-    $("fightSum").textContent = f ? `whole match: ${f.won}/${f.duels} won · peeking ${f.peek.won}/${f.peek.n} · holding ${f.hold.won}/${f.hold.n}${f.reactionMedian ? ` · typical reaction ${f.reactionMedian} ms` : ""}${f.myDelayMedian ? ` · your screen ${f.myDelayMedian} ms behind` : ""}` : "";
+    const wl = (x, n) => x.lost == null ? `${x.won}/${n} won` : `${x.won} won, ${x.lost} lost of ${n}`;
+    $("fightSum").textContent = demo.wallCheck === false && isMatch(demo) ? `fight stats unavailable: this map's wall data didn't load when the match was processed${demo.wallCheckError ? ` (${demo.wallCheckError})` : ""}`
+      : f ? `whole match: ${wl(f, f.duels)} · peeking ${wl(f.peek, f.peek.n)} · holding ${wl(f.hold, f.hold.n)}${f.reactionMedian ? ` · typical reaction ${f.reactionMedian} ms` : ""}${f.myDelayMedian ? ` · your screen ${f.myDelayMedian} ms behind` : ""}` : "";
   }
   function renderFightsTrend() {
     const ms = INDEX.filter(m => isMatch(m) && m.fights).slice().reverse();
     if (!ms.length) { $("fightsTrend").innerHTML = `<p class="note">Shows up once a match with fight data is processed.</p>`; return; }
-    const pct = (x) => x && x.n ? `${x.won}/${x.n} <small>${Math.round(x.won / x.n * 100)}%</small>` : "—";
-    const tot = (k) => { let w = 0, n = 0; for (const m of ms) { w += m.fights[k].won; n += m.fights[k].n; } return { won: w, n }; };
+    // won-lost of fights where someone got hurt; "n" also counts even fights (nobody hit), which used to hide in the percentage
+    const pct = (x) => !x || !x.n ? "—" : x.lost == null ? `${x.won}/${x.n} <small>${Math.round(x.won / x.n * 100)}%</small>`
+      : `${x.won}–${x.lost} <small>${x.won + x.lost ? Math.round(x.won / (x.won + x.lost) * 100) + "%" : "—"} · ${x.n - x.won - x.lost} even</small>`;
+    const tot = (k) => { let w = 0, l = 0, n = 0, old = false; for (const m of ms) { w += m.fights[k].won; n += m.fights[k].n; if (m.fights[k].lost == null) old = true; else l += m.fights[k].lost; } return old ? { won: w, n } : { won: w, lost: l, n }; };
     const lobby = (m) => { const v = Object.entries(m.lobbyDelay || {}).filter(([n]) => n !== m.me).map(([, v]) => v).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
     $("fightsTrend").innerHTML = `<div class="table-wrap"><table>
       <thead><tr><th>Match</th><th>Your screen delay</th><th>Lobby typical</th><th>Fights won</th><th>When you peeked</th><th>When they peeked</th><th>Typical reaction</th><th>Prefires</th></tr></thead>
       <tbody>${ms.map(m => { const f = m.fights, d = dateOf(m); return `<tr data-open="${safeId(m.id)}" tabindex="0">
         <td>${DAYS[d.getDay()]} ${esc(short(d))} · ${esc(m.map.replace(/^(de|cs|ar)_/, ""))}</td><td>${f.myDelayMedian ?? "—"} ms</td><td>${lobby(m) ?? "—"} ms</td>
-        <td>${pct({ won: f.won, n: f.duels })}</td><td>${pct(f.peek)}</td><td>${pct(f.hold)}</td>
+        <td>${pct({ won: f.won, lost: f.lost, n: f.duels })}</td><td>${pct(f.peek)}</td><td>${pct(f.hold)}</td>
         <td>${f.reactionMedian ? f.reactionMedian + " ms" : "—"}</td><td>${f.prefires}</td></tr>`; }).join("")}
       ${ms.length > 1 ? `<tr class="tot"><td>All matches</td><td></td><td></td><td></td><td>${pct(tot("peek"))}</td><td>${pct(tot("hold"))}</td><td></td><td></td></tr>` : ""}
       </tbody></table></div>
-      <p class="note">Fights are estimated from the demo (see a replay's “Fights this round” for how). Watch the “when they peeked” column on high-ping nights: that's where delay costs you most.</p>`;
+      <p class="note">Fights are estimated from the demo (see a replay's “Fights this round” for how). Won–lost counts fights where someone got hurt; the % is of those. Watch the “when they peeked” column on high-ping nights: that's where delay costs you most.
+      <a href="fights.csv" download>Download every fight (CSV)</a>: ping, who peeked, result, map, both positions and callouts, angle, and how close each of you was to cover.</p>`;
     $("fightsTrend").querySelectorAll("tr[data-open]").forEach(tr => tr.onclick = () => { location.hash = "m-" + tr.dataset.open; });
   }
 

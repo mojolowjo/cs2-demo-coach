@@ -54,7 +54,8 @@ def summarize(dd):
     return {"id": dd["id"], "label": dd["label"], "file": dd["file"], "date": dd["date"], "time": dd["time"], "map": dd["map"],
             "type": dd["type"], "category": dd.get("category"), "server": dd.get("server"), "score": dd.get("score"),
             "duration": dd.get("duration"), "me": me, "stats": dd.get("stats"), "line": line,
-            "fights": dd.get("fights"), "lobbyDelay": dd.get("lobbyDelay"), "aim": aim_headline(dd.get("aim")),
+            "provenance": dd.get("provenance"), "fights": dd.get("fights"), "wallCheck": dd.get("wallCheck"), "wallCheckError": dd.get("wallCheckError"),
+            "lobbyDelay": dd.get("lobbyDelay"), "aim": aim_headline(dd.get("aim")),
             "segs": [{"label": sg["label"], "winner": sg["winner"], "myTeam": sg["myTeam"]} for sg in dd["segments"]],
             "thumb": {"bounds": dd["bounds"], "radar": dd.get("radar"), "path": path, "kills": kills}}
 
@@ -68,10 +69,27 @@ def aim_headline(a):
             "flickCorr": f["corr"], "flickOver": f["over"], "flickUnder": f["under"],
             "trackErr": t["err"], "trackLead": t["lead"], "surges": t["surges"]}
 
+def snapshot(store, did):
+    """Keep the previous result before it is replaced: STORE/history/<id>/<processedAt>.json.gz. Never deleted, so a
+    reprocess (new tools, new map data) can always be compared with or rolled back to what was there before."""
+    import gzip, shutil, datetime
+    cur = os.path.join(store, "demos", did + ".json")
+    if not os.path.exists(cur): return None
+    try: when = (json.load(open(cur, encoding="utf-8")).get("provenance") or {}).get("processedAt")
+    except Exception: when = None
+    when = when or datetime.datetime.fromtimestamp(os.path.getmtime(cur)).isoformat(timespec="seconds")
+    d = os.path.join(store, "history", did); os.makedirs(d, exist_ok=True)
+    out = os.path.join(d, re.sub(r"[^0-9T]", "", when) + ".json.gz")
+    if os.path.exists(out): return out
+    with open(cur, "rb") as src, gzip.open(out + ".tmp", "wb") as dst: shutil.copyfileobj(src, dst)
+    os.replace(out + ".tmp", out)
+    return out
+
 def write_demo(store, dd):
     """store/demos/<id>.json (everything the replay needs) + store/demos/<id>.meta.json (the summary)."""
     os.makedirs(os.path.join(store, "demos"), exist_ok=True)
     dd = clean(dd); dd["id"] = dd.get("id") or demo_id(dd)
+    snapshot(store, dd["id"])
     with open(os.path.join(store, "demos", dd["id"] + ".json"), "w") as fh:
         json.dump(dd, fh, separators=(",", ":"), allow_nan=False)
     with open(os.path.join(store, "demos", dd["id"] + ".meta.json"), "w") as fh:
