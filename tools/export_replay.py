@@ -39,12 +39,15 @@ def export(label, path, overrides=None, category=None, steamid=None):
     fs = ev["player_footstep"].to_pandas() if "player_footstep" in ev.names else pd.DataFrame(columns=["tick", "userid"])
     header = d.header if isinstance(d.header, dict) else {}
     map_name = header.get("map_name", "")
-    vc = get_checker(map_name) if map_name else None
+    from provenance import demo_client_version, pick_map_data, stamp
+    map_tag, map_exact = pick_map_data(demo_client_version(header))   # map data from the demo's own game version
+    vc = get_checker(map_name, map_tag) if map_name else None
     radar = None
     try:  # real radar image + its world->pixel transform, copied next to the output file
         from awpy import data as awdata
         import shutil, os
-        src = awdata.radar_path(map_name); md = awdata.map_data()[map_name]
+        v = int(map_tag) if map_tag else None
+        src = awdata.radar_path(map_name, v); md = awdata.map_data(v)[map_name]
         fname = f"radar_{map_name}.png"; shutil.copy(src, os.path.join(OUT_DIR, fname))
         radar = dict(file=fname, pos_x=md["pos_x"], pos_y=md["pos_y"], scale=md["scale"])
     except Exception as e:
@@ -149,7 +152,7 @@ def export(label, path, overrides=None, category=None, steamid=None):
         A = sh[(sh.tick >= s["start"]) & (sh.tick <= s["end"]) & ~sh.weapon.str.contains("knife|grenade|flash|smoke|molotov|decoy|c4", na=False)]
         gunfire = [dict(tick=int(x.tick), name=x.name, x=int(x.x), y=int(x.y)) for x in A.itertuples() if x.x == x.x]
         try:
-            duels = find_duels(t, me, {"fe": s["fe"], "end": s["end"], "myTeam": myteam}, vc, lag, sh, dm, kl) if myteam else []
+            duels = find_duels(t, me, {"fe": s["fe"], "end": s["end"], "myTeam": myteam}, vc, lag, sh, dm, kl, ping=png) if myteam else []
         except Exception as e:
             print(f"(duels failed in {s['label']}: {e})"); duels = []
         out_segs.append(dict(label=s["label"], start=s["start"], fe=s["fe"], end=s["end"], winner=s["winner"], reason=s["reason"], duels=duels,
@@ -194,8 +197,11 @@ def export(label, path, overrides=None, category=None, steamid=None):
     my_lag = lag.get(me)
     fights = fight_summary(out_segs, [float(x) for x in my_lag.dropna().values] if my_lag is not None else None)
     lobby = {n: round(float(v.dropna().median())) for n, v in lag.items() if len(v.dropna())}
+    from cs2coach import CHECKER_ERROR
     return dict(label=label, file=os.path.basename(path), map=map_name, me=me, radar=radar, wallCheck=vc is not None,
-                fights=fights, lobbyDelay=lobby, aim=aim,
+                wallCheckError=None if vc is not None else CHECKER_ERROR.get(map_name, "map wall data not installed"),
+                fights=fights if vc is not None else None,   # no wall check = no fights; don't show zeros
+                provenance=stamp(header, map_tag, map_exact), lobbyDelay=lobby, aim=aim,
                 type=kind, category=cat, humans=humans, bots=bots, server=header.get("server_name", ""),
                 score=[won, lost] if len(rounds) else None,
                 duration=round(float(header.get("playback_time", 0) or 0)), stats=stats,
