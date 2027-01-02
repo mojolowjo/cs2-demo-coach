@@ -30,6 +30,10 @@ TOOL_DIR = os.path.join(FN, "tools", "fnreplay")
 SRC = os.path.join(APP, "fortnite", "fnreplay")
 LOGS = os.path.join(FN, "logs")
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
+# The scheduled task runs under pythonw.exe, which has no console: give child programs an empty stdin, a UTF-8 console
+# and no first-run banner, or dotnet can fail there while working fine from a terminal.
+QUIET = dict(NO_WINDOW, stdin=subprocess.DEVNULL)
+DOTNET_ENV = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_SKIP_FIRST_TIME_EXPERIENCE="1")
 
 
 def log(msg):
@@ -50,13 +54,25 @@ def dotnet():
     cands.append(shutil.which("dotnet"))
     cands += [os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "dotnet", exe), os.path.expanduser("~/.dotnet/dotnet")]
     # the first one that has a .NET 10+ SDK (an older machine-wide .NET 8 can come first on PATH)
+    why = []
     for c in dict.fromkeys(c for c in cands if c and os.path.exists(c)):
         try:
-            sdks = subprocess.run([c, "--list-sdks"], capture_output=True, text=True, timeout=60, **NO_WINDOW).stdout
-        except Exception:
+            r = subprocess.run([c, "--list-sdks"], capture_output=True, text=True, timeout=120, env=DOTNET_ENV, **QUIET)
+            sdks = r.stdout
+        except Exception as e:
+            why.append(f"{c}: {e!r}")
             continue
         if any(l.split(".")[0].isdigit() and int(l.split(".")[0]) >= 10 for l in sdks.splitlines()):
             return c
+        why.append(f"{c}: rc={r.returncode} sdks={sdks.strip()[:120]!r} err={r.stderr.strip()[-200:]!r}")
+    # last resort: setup.ps1's per-user install has a 10.x SDK folder even if --list-sdks misbehaved
+    if cands and cands[0].endswith(exe) and os.path.exists(cands[0]):
+        sdk_dir = os.path.join(os.path.dirname(cands[0]), "sdk")
+        if os.path.isdir(sdk_dir) and any(d.split(".")[0].isdigit() and int(d.split(".")[0]) >= 10 for d in os.listdir(sdk_dir)):
+            log("using the per-user .NET even though --list-sdks failed: " + " | ".join(why))
+            return cands[0]
+    if why:
+        log("no .NET 10 SDK found: " + " | ".join(why))
     return None
 
 
@@ -85,10 +101,10 @@ def build(force=False):
         log("the .NET 10 SDK isn't installed; run CS2Room\\app\\laptop\\setup.ps1 once")
         return False
     log("building the replay parser (first time downloads it from NuGet, about a minute)")
-    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1", DOTNET_ROOT=os.path.dirname(dn))
+    env = dict(DOTNET_ENV, DOTNET_ROOT=os.path.dirname(dn))
     r = subprocess.run([dn, "publish", SRC, "-c", "Release", "-o", TOOL_DIR, "--nologo",
                         "--artifacts-path", os.path.join(FN, "tools", "fnreplay-build")],   # bin/obj stay out of app\
-                       capture_output=True, text=True, env=env, **NO_WINDOW)
+                       capture_output=True, text=True, env=env, **QUIET)
     if r.returncode != 0 or not os.path.exists(tool_exe()):
         tail = "\n".join((r.stdout + r.stderr).strip().splitlines()[-8:])
         log(f"parser build FAILED:\n{tail}")
@@ -125,11 +141,16 @@ def add_clock(d):
     return d
 
 
+class NoDotnet(RuntimeError):
+    pass
+
+
 def parse(path):
     dn = dotnet()
     if not dn:
-        raise RuntimeError("the .NET 10 SDK isn't installed; run setup.ps1")
-    r = subprocess.run([dn, tool_exe(), path], capture_output=True, text=True, encoding="utf-8", timeout=600, **NO_WINDOW)
+        raise NoDotnet("the .NET 10 SDK wasn't found; see the line above")
+    r = subprocess.run([dn, tool_exe(), path], capture_output=True, text=True, encoding="utf-8", timeout=600,
+                       env=dict(DOTNET_ENV, DOTNET_ROOT=os.path.dirname(dn)), **QUIET)
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1] if (r.stderr or r.stdout).strip() else f"exit {r.returncode}")
     d = json.loads(r.stdout)
@@ -177,6 +198,9 @@ def handle(path, archive=True):
     name = os.path.basename(path)
     try:
         d = parse(path)
+    except NoDotnet as e:
+        log(f"{name}: left in the inbox ({e})")
+        return None
     except Exception as e:
         log(f"{name}: could not parse ({e})")
         if os.path.dirname(path) != FAILED:
