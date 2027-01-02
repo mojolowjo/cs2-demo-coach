@@ -17,6 +17,37 @@ HEAD = """<!doctype html>
 """
 TAIL = "\n</body></html>\n"
 
+FIGHT_COLUMNS = ["date", "time", "map", "match", "round", "round_time_s", "player", "enemy", "who_peeked", "result",
+                 "my_ping_ms", "his_ping_ms", "my_screen_delay_ms", "his_screen_delay_ms", "head_start_ms",
+                 "my_place", "his_place", "my_x", "my_y", "my_z", "his_x", "his_y", "his_z", "distance", "bearing_deg", "height_diff",
+                 "my_cover_left", "my_cover_right", "his_cover_left", "his_cover_right", "my_speed", "his_speed",
+                 "crosshair_off_deg", "shot_kind", "reaction_ms"]
+
+def write_fights_csv(store, summaries, path):
+    """One row per detected fight in every match: ping, who peeked, result, map, both positions and callouts, angle and cover.
+    Cover = sideways units a player could step before the line of sight breaks (blank = open past 160u). Older demos
+    processed before these fields existed have blanks until `cs2room.py reprocess`."""
+    import csv
+    rows = []
+    for m in summaries:
+        if m.get("type") != "match": continue
+        try: dd = json.load(open(os.path.join(store, "demos", m["id"] + ".json"), encoding="utf-8"))
+        except Exception: continue
+        for sg in dd.get("segments", []):
+            for d in sg.get("duels", []):
+                cov = d.get("cover") or {}
+                mc, hc = cov.get("me") or [None, None], cov.get("him") or [None, None]
+                me_p, him_p = d.get("me") or [None] * 3, d.get("him") or [None] * 3
+                rows.append([m["date"], m["time"], m["map"], m["id"], sg["label"], round((d["tick"] - sg["fe"]) / 64, 1),
+                             dd.get("me"), d["enemy"], d["peek"], d["result"], d.get("myPing"), d.get("hisPing"),
+                             d.get("myDelay"), d.get("hisDelay"), d.get("edge"), d.get("myPlace"), d.get("hisPlace"),
+                             *me_p, *him_p, d.get("dist"), d.get("bearing"), d.get("height"), *mc, *hc,
+                             d.get("mySpeed"), d.get("hisSpeed"), d.get("offset"), d.get("kind"), d.get("reaction")])
+    tmp = path + ".tmp"
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh); w.writerow(FIGHT_COLUMNS); w.writerows(["" if v is None else v for v in r] for r in rows)
+    os.replace(tmp, path)
+
 def build(app, out, store=None, steam=None):
     store = store or os.path.join(app, "replay")
     steam = steam or os.path.join(app, "data", "steam", "latest.json")
@@ -48,6 +79,7 @@ def build(app, out, store=None, steam=None):
     for m in summaries:
         o = owners.get(m.get("file"))
         if o: m["who"] = ["m0j" if sid == my_sid else hashlib.sha1(sid.encode()).hexdigest()[:5] for sid in o]
+    write_fights_csv(store, summaries, os.path.join(out, "fights.csv"))
     tmp = os.path.join(out, "matches.json.tmp")
     json.dump({"matches": summaries}, open(tmp, "w"), separators=(",", ":"))
     os.replace(tmp, os.path.join(out, "matches.json"))
